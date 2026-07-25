@@ -1,0 +1,50 @@
+{
+  "name": "@feedpik/ranking",
+  "version": "0.1.0",
+  "description": "The pure ranking core behind Feedpik: deterministic article scoring, diversity reranking, and experiment assignment. Zero dependencies.",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "keywords": [
+    "rss",
+    "ranking",
+    "recommendation",
+    "feed",
+    "reader",
+    "algorithm",
+    "transparent"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --import tsx --test test/",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.0",
+    "typescript": "^5.5.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/feedpik/feedpik.git",
+    "directory": "packages/ranking"
+  }
+}

@@ -1,0 +1,245 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { applyDiversityRerank, applyExperimentPolicy, normalizeExperimentVariant, resolveExperiment, scoreArticle } from '../src/index';
+import type { FeedbackCounts, RankedItem, RankingInput, RankingPolicy, RankingProfile } from '../src/index';
+
+const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
+
+function makePolicy(overrides: Partial<RankingPolicy> = {}): RankingPolicy {
+  return {
+    weights: {
+      recency: 1,
+      interestMatch: 1,
+      blockedTopicPenalty: 1,
+      sourcePreference: 1,
+      languagePreference: 1,
+      negativeFeedbackPenalty: 1,
+      savedBoost: 1,
+    },
+    diversity: { enabled: false, authorDecay: 0.85, sourceDecay: 0.8, floor: 0.35, maxPerAuthor: 3, maxPerSource: 4 },
+    embedding: { enabled: false, weight: 0.5, minSimilarity: 0.2, topK: 50 },
+    experiments: { enabled: false, controlShare: 100, diversityShare: 0, embeddingShare: 0, hybridShare: 0 },
+    ...overrides,
+  };
+}
+
+function makeProfile(overrides: Partial<RankingProfile> = {}): RankingProfile {
+  return { tags: [], blockedTopics: [], sourcePreferences: [], languagePreferences: [], ...overrides };
+}
+
+function makeArticle(overrides: Partial<RankingInput> = {}): RankingInput {
+  return {
+    id: 'a1',
+    feedId: 'f1',
+    feedTitle: 'Example Feed',
+    feedUrl: 'https://example.com/feed.xml',
+    title: 'A quiet post about nothing',
+    summary: null,
+    language: 'en',
+    publishedAt: new Date(NOW),
+    createdAt: new Date(NOW),
+    feedCategory: null,
+    folder: null,
+    ...overrides,
+  };
+}
+
+const NO_FEEDBACK: FeedbackCounts = { savedByFeed: new Map(), likedByFeed: new Map(), negativeByFeed: new Map() };
+
+test('a brand-new article gets the full recency bonus', () => {
+  const result = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, NO_FEEDBACK, NOW);
+  assert.equal(result.score, 80);
+  assert.deepEqual(result.reason, ['recency:30']);
+});
+
+test('recency decays logarithmically and never goes negative', () => {
+  const day = scoreArticle(makeArticle({ publishedAt: new Date(NOW - 24 * 36e5) }), makePolicy(), makeProfile(), null, NO_FEEDBACK, NOW);
+  const year = scoreArticle(makeArticle({ publishedAt: new Date(NOW - 8760 * 36e5) }), makePolicy(), makeProfile(), null, NO_FEEDBACK, NOW);
+
+  assert.ok(day.score < 80 && day.score > 50, `expected decay, got ${day.score}`);
+  assert.equal(year.score, 50, 'a year-old article keeps the base score, never less');
+});
+
+test('a blocked topic outweighs an equal-weight interest', () => {
+  const article = makeArticle({ title: 'Rust tooling meets crypto trading' });
+  const profile = makeProfile({
+    tags: [{ name: 'rust', weight: 5 }],
+    blockedTopics: [{ name: 'crypto', weight: 5 }],
+  });
+
+  const result = scoreArticle(article, makePolicy(), profile, null, NO_FEEDBACK, NOW);
+
+  assert.equal(result.score, 80 + 15 - 100);
+  assert.deepEqual(result.reason, ['recency:30', 'interest:rust:15.0', 'blocked:crypto:-100.0']);
+});
+
+test('interest weight is clamped so one tag cannot dominate', () => {
+  const profile = makeProfile({ tags: [{ name: 'rust', weight: 9999 }] });
+  const result = scoreArticle(makeArticle({ title: 'Rust everywhere' }), makePolicy(), profile, null, NO_FEEDBACK, NOW);
+
+  assert.equal(result.score, 80 + 30, 'clamped to weight 10 → 30 points');
+});
+
+test('matching looks at summary, feed category, and folder too', () => {
+  const profile = makeProfile({ tags: [{ name: 'databases', weight: 1 }] });
+  const viaFolder = scoreArticle(makeArticle({ folder: 'Databases' }), makePolicy(), profile, null, NO_FEEDBACK, NOW);
+  const viaSummary = scoreArticle(makeArticle({ summary: 'On DATABASES and locking' }), makePolicy(), profile, null, NO_FEEDBACK, NOW);
+
+  assert.equal(viaFolder.score, 83);
+  assert.equal(viaSummary.score, 83);
+});
+
+test('off-preference language is penalized, preferred language is not', () => {
+  const profile = makeProfile({ languagePreferences: ['en'] });
+  const english = scoreArticle(makeArticle({ language: 'en' }), makePolicy(), profile, null, NO_FEEDBACK, NOW);
+  const german = scoreArticle(makeArticle({ language: 'de' }), makePolicy(), profile, null, NO_FEEDBACK, NOW);
+
+  assert.equal(english.score, 80);
+  assert.equal(german.score, 70);
+});
+
+test('feedback boosts are capped at five events per feed', () => {
+  const five: FeedbackCounts = { savedByFeed: new Map([['f1', 5]]), likedByFeed: new Map(), negativeByFeed: new Map() };
+  const fifty: FeedbackCounts = { savedByFeed: new Map([['f1', 50]]), likedByFeed: new Map(), negativeByFeed: new Map() };
+
+  const a = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, five, NOW);
+  const b = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, fifty, NOW);
+
+  assert.equal(a.score, b.score);
+  assert.equal(a.score, 80 + 30);
+});
+
+test('embedding similarity below the threshold is reported but not applied', () => {
+  const policy = makePolicy({ embedding: { enabled: true, weight: 0.5, minSimilarity: 0.4, topK: 50 } });
+
+  const below = scoreArticle(makeArticle(), policy, makeProfile(), 0.3, NO_FEEDBACK, NOW);
+  const above = scoreArticle(makeArticle(), policy, makeProfile(), 0.5, NO_FEEDBACK, NOW);
+
+  assert.equal(below.score, 80);
+  assert.deepEqual(below.reason, ['recency:30', 'embedding:0.300']);
+  assert.equal(above.score, 80 + 25);
+});
+
+test('embedding is ignored entirely when disabled', () => {
+  const result = scoreArticle(makeArticle(), makePolicy(), makeProfile(), 0.99, NO_FEEDBACK, NOW);
+  assert.equal(result.score, 80);
+  assert.equal(result.embeddingSimilarity, null);
+});
+
+test('scoring is pure: same inputs, same output, inputs untouched', () => {
+  const article = makeArticle({ title: 'Rust' });
+  const policy = makePolicy();
+  const profile = makeProfile({ tags: [{ name: 'rust', weight: 3 }] });
+  const before = JSON.stringify({ article, policy, profile });
+
+  const first = scoreArticle(article, policy, profile, null, NO_FEEDBACK, NOW);
+  const second = scoreArticle(article, policy, profile, null, NO_FEEDBACK, NOW);
+
+  assert.deepEqual(first, second);
+  assert.equal(JSON.stringify({ article, policy, profile }), before);
+});
+
+test('diversity rerank pushes down repeats from the same source', () => {
+  const policy = makePolicy({ diversity: { enabled: true, authorDecay: 0.85, sourceDecay: 0.8, floor: 0.35, maxPerAuthor: 3, maxPerSource: 4 } });
+  const items: RankedItem[] = [
+    { feedId: 'loud', author: 'Ann', score: 100, diversityFactor: 1, reason: [] },
+    { feedId: 'loud', author: 'Ann', score: 98, diversityFactor: 1, reason: [] },
+    { feedId: 'quiet', author: 'Bo', score: 90, diversityFactor: 1, reason: [] },
+  ];
+
+  const ranked = applyDiversityRerank(items, policy);
+
+  assert.deepEqual(
+    ranked.map((item) => item.feedId),
+    ['loud', 'quiet', 'loud'],
+    'the second post from the loud feed falls below the quiet one',
+  );
+  assert.equal(ranked[0].diversityFactor, 1);
+  assert.ok(ranked[2].reason.includes('diversity:0.680'));
+});
+
+test('the diversity floor stops decay from zeroing a source out', () => {
+  const policy = makePolicy({ diversity: { enabled: true, authorDecay: 0.5, sourceDecay: 0.5, floor: 0.4, maxPerAuthor: 3, maxPerSource: 4 } });
+  const items: RankedItem[] = Array.from({ length: 6 }, (_unused, index) => ({
+    feedId: 'loud',
+    author: 'Ann',
+    score: 100 - index,
+    diversityFactor: 1,
+    reason: [],
+  }));
+
+  const ranked = applyDiversityRerank(items, policy);
+
+  assert.ok(ranked.every((item) => item.diversityFactor >= 0.4));
+});
+
+test('disabled diversity is a plain score sort that does not mutate the input', () => {
+  const items: RankedItem[] = [
+    { feedId: 'a', author: null, score: 10, diversityFactor: 1, reason: [] },
+    { feedId: 'b', author: null, score: 30, diversityFactor: 1, reason: [] },
+  ];
+
+  const ranked = applyDiversityRerank(items, makePolicy());
+
+  assert.deepEqual(ranked.map((item) => item.score), [30, 10]);
+  assert.deepEqual(items.map((item) => item.score), [10, 30]);
+});
+
+test('experiment assignment walks the shares in order', () => {
+  const policy = makePolicy({
+    experiments: { enabled: true, controlShare: 40, diversityShare: 30, embeddingShare: 20, hybridShare: 10 },
+  });
+
+  assert.equal(resolveExperiment(policy, { bucket: 0 }).variant, 'control');
+  assert.equal(resolveExperiment(policy, { bucket: 39 }).variant, 'control');
+  assert.equal(resolveExperiment(policy, { bucket: 40 }).variant, 'diversity');
+  assert.equal(resolveExperiment(policy, { bucket: 69 }).variant, 'diversity');
+  assert.equal(resolveExperiment(policy, { bucket: 70 }).variant, 'embedding');
+  assert.equal(resolveExperiment(policy, { bucket: 90 }).variant, 'hybrid');
+});
+
+test('shares that leave a remainder fall back to control', () => {
+  const policy = makePolicy({ experiments: { enabled: true, controlShare: 10, diversityShare: 10, embeddingShare: 0, hybridShare: 0 } });
+  const state = resolveExperiment(policy, { bucket: 95 });
+
+  assert.equal(state.variant, 'control');
+  assert.equal(state.label, 'fallback:control');
+});
+
+test('experiments disabled means control, regardless of bucket or override', () => {
+  const state = resolveExperiment(makePolicy(), { bucket: 99, override: 'hybrid' });
+  assert.deepEqual(state, { enabled: false, variant: 'control', bucket: 0, label: 'disabled' });
+});
+
+test('a valid override wins; an invalid one is ignored', () => {
+  const policy = makePolicy({ experiments: { enabled: true, controlShare: 100, diversityShare: 0, embeddingShare: 0, hybridShare: 0 } });
+
+  assert.equal(resolveExperiment(policy, { bucket: 5, override: ' Hybrid ' }).variant, 'hybrid');
+  assert.equal(resolveExperiment(policy, { bucket: 5, override: 'nonsense' }).variant, 'control');
+  assert.equal(normalizeExperimentVariant('nonsense'), null);
+});
+
+test('experiment policies are derived without mutating the saved policy', () => {
+  const policy = makePolicy();
+  const hybrid = applyExperimentPolicy(policy, 'hybrid');
+
+  assert.equal(hybrid.diversity.enabled, true);
+  assert.equal(hybrid.embedding.enabled, true);
+  assert.equal(hybrid.embedding.weight, 0.5 * 1.15);
+  assert.equal(policy.diversity.enabled, false, 'the reader keeps their own settings');
+  assert.equal(policy.embedding.weight, 0.5);
+});
+
+test('applyExperimentPolicy preserves fields it does not know about', () => {
+  const policy = { ...makePolicy(), llmPrompt: 'keep me', filters: { minScore: 12 } };
+  const next = applyExperimentPolicy(policy, 'diversity');
+
+  assert.equal(next.llmPrompt, 'keep me');
+  assert.equal(next.filters.minScore, 12);
+});
+
+test('the control variant changes nothing about the policy', () => {
+  const policy = makePolicy();
+  assert.deepEqual(applyExperimentPolicy(policy, 'control'), policy);
+});
