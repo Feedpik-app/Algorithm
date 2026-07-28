@@ -42,12 +42,12 @@
   "publishConfig": {
     "access": "public"
   },
-  "homepage": "https://github.com/BLEZZ0102/feedpik-algorithm",
+  "homepage": "https://github.com/Feedpik-app/algorithm",
   "bugs": {
-    "url": "https://github.com/BLEZZ0102/feedpik-algorithm/issues"
+    "url": "https://github.com/Feedpik-app/algorithm/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/BLEZZ0102/feedpik-algorithm.git"
+    "url": "git+https://github.com/Feedpik-app/algorithm.git"
   }
 }
