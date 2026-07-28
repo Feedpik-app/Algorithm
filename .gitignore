@@ -1,0 +1,5 @@
+# Kept here rather than only in the parent repo: this directory is published to
+# a standalone repo by git subtree, where the parent's .gitignore does not exist.
+node_modules/
+dist/
+*.tsbuildinfo

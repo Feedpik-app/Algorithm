@@ -1,0 +1,21 @@
+# Runs in the public feedpik/algorithm repo, where this file sits at the root.
+# In the parent monorepo it is inert — nothing there dispatches on this path.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - run: npm test
+      # Proves the published artifact compiles, not just that the sources typecheck.
+      - run: npm run build
