@@ -42,12 +42,12 @@
   "publishConfig": {
     "access": "public"
   },
-  "homepage": "https://github.com/Feedpik-app/algorithm",
+  "homepage": "https://github.com/Feedpik-app/Algorithm",
   "bugs": {
-    "url": "https://github.com/Feedpik-app/algorithm/issues"
+    "url": "https://github.com/Feedpik-app/Algorithm/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Feedpik-app/algorithm.git"
+    "url": "git+https://github.com/Feedpik-app/Algorithm.git"
   }
 }
