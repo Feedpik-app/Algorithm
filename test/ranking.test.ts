@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { applyDiversityRerank, applyExperimentPolicy, normalizeExperimentVariant, resolveExperiment, scoreArticle } from '../src/index';
+import { applyDiversityRerank, applyExperimentPolicy, normalizeExperimentVariant, resolveExperiment, scoreArticle, splitByDiversityCaps } from '../src/index';
 import type { FeedbackCounts, RankedItem, RankingInput, RankingPolicy, RankingProfile } from '../src/index';
 
 const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
@@ -172,6 +172,61 @@ test('the diversity floor stops decay from zeroing a source out', () => {
   const ranked = applyDiversityRerank(items, policy);
 
   assert.ok(ranked.every((item) => item.diversityFactor >= 0.4));
+});
+
+test('source caps stop a few prolific feeds from filling the whole page', () => {
+  const policy = makePolicy({ diversity: { enabled: true, authorDecay: 0.85, sourceDecay: 0.8, floor: 0.35, maxPerAuthor: 10, maxPerSource: 3 } });
+  // Three busy feeds, 20 articles each — the shape of a reader who follows a
+  // handful of high-volume sources. Decay alone would still hand them the page.
+  const items: RankedItem[] = ['a', 'b', 'c'].flatMap((feedId, feedIndex) =>
+    Array.from({ length: 20 }, (_unused, index) => ({
+      feedId,
+      author: null,
+      score: 100 - feedIndex - index * 0.1,
+      diversityFactor: 1,
+      reason: [],
+    })),
+  );
+
+  const { kept, overflow } = splitByDiversityCaps(items, policy);
+
+  assert.equal(kept.length, 9, 'three sources at three slots each');
+  assert.equal(overflow.length, 51, 'the rest spills over rather than disappearing');
+  assert.equal(kept.length + overflow.length, items.length, 'nothing is dropped');
+  for (const feedId of ['a', 'b', 'c']) {
+    assert.equal(kept.filter((item) => item.feedId === feedId).length, 3);
+  }
+});
+
+test('a null author counts as one voice, so maxPerAuthor also caps an anonymous feed', () => {
+  const policy = makePolicy({ diversity: { enabled: true, authorDecay: 0.85, sourceDecay: 0.8, floor: 0.35, maxPerAuthor: 2, maxPerSource: 5 } });
+  const items: RankedItem[] = Array.from({ length: 6 }, (_unused, index) => ({
+    feedId: 'anon',
+    author: null,
+    score: 100 - index,
+    diversityFactor: 1,
+    reason: [],
+  }));
+
+  const { kept } = splitByDiversityCaps(items, policy);
+
+  assert.equal(kept.length, 2, 'the tighter author cap wins for a feed without bylines');
+});
+
+test('disabled diversity leaves the caps off entirely', () => {
+  const policy = makePolicy({ diversity: { enabled: false, authorDecay: 0.85, sourceDecay: 0.8, floor: 0.35, maxPerAuthor: 1, maxPerSource: 1 } });
+  const items: RankedItem[] = Array.from({ length: 4 }, (_unused, index) => ({
+    feedId: 'same',
+    author: 'Ann',
+    score: 100 - index,
+    diversityFactor: 1,
+    reason: [],
+  }));
+
+  const { kept, overflow } = splitByDiversityCaps(items, policy);
+
+  assert.equal(kept.length, 4);
+  assert.equal(overflow.length, 0);
 });
 
 test('disabled diversity is a plain score sort that does not mutate the input', () => {

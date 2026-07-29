@@ -7,7 +7,7 @@
  */
 
 export { scoreArticle } from './score';
-export { applyDiversityRerank } from './diversity';
+export { applyDiversityRerank, splitByDiversityCaps } from './diversity';
 export { applyExperimentPolicy, normalizeExperimentVariant, resolveExperiment } from './experiments';
 export type { ResolveExperimentOptions } from './experiments';
 export type {
