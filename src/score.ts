@@ -1,5 +1,46 @@
 import type { FeedbackCounts, RankingInput, RankingPolicy, RankingProfile, RankingResult } from './types';
 
+/** Latin letters and digits — the characters that continue a word. */
+function isWordCharacter(character: string): boolean {
+  if (!character) return false;
+  const code = character.charCodeAt(0);
+  return (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+}
+
+const ASCII_ONLY = /^[\x00-\x7F]*$/;
+
+/**
+ * Whether `haystack` contains `needle` as a whole word.
+ *
+ * A plain substring test is what this replaced, and it made short terms
+ * actively harmful: "ai" fires on "said", "detail" and "chain", so the term a
+ * reader is most likely to type is the one that works least. Scoring is
+ * per-candidate and per-term, so this walks the string instead of building a
+ * regex — thousands of candidates times dozens of terms is not the place to
+ * compile patterns.
+ *
+ * Scripts without word separators (CJK) keep substring semantics: there are no
+ * boundaries to find, and requiring them would break matching entirely.
+ * Multi-word terms work either way — only the two outer edges are checked.
+ */
+export function containsTerm(haystack: string, needle: string): boolean {
+  const term = needle.trim().toLowerCase();
+  if (!term) return false;
+  if (!ASCII_ONLY.test(term)) return haystack.includes(term);
+
+  let from = 0;
+  for (;;) {
+    const at = haystack.indexOf(term, from);
+    if (at === -1) return false;
+
+    const before = at === 0 ? '' : haystack[at - 1];
+    const after = at + term.length >= haystack.length ? '' : haystack[at + term.length];
+    if (!isWordCharacter(before) && !isWordCharacter(after)) return true;
+
+    from = at + 1;
+  }
+}
+
 /**
  * Score one article. Pure: same inputs → same output, apart from `now`, which
  * is injectable so callers can make scoring fully deterministic in tests.
@@ -31,7 +72,7 @@ export function scoreArticle(
   // Topics the reader asked for more of. Weight is clamped so one entry can
   // never dominate the ranking.
   for (const tag of profile.tags ?? []) {
-    if (text.includes(tag.name.toLowerCase())) {
+    if (containsTerm(text, tag.name)) {
       const boost = Math.max(Math.min(tag.weight, 10), -10) * 3 * policy.weights.interestMatch;
       score += boost;
       reason.push(`interest:${tag.name}:${boost.toFixed(1)}`);
@@ -41,7 +82,7 @@ export function scoreArticle(
   // Topics the reader asked for less of — a much heavier lever than interests,
   // so "less of X" is felt immediately.
   for (const blockedTopic of profile.blockedTopics ?? []) {
-    if (text.includes(blockedTopic.name.toLowerCase())) {
+    if (containsTerm(text, blockedTopic.name)) {
       const penalty = Math.max(blockedTopic.weight, 1) * 20 * policy.weights.blockedTopicPenalty;
       score -= penalty;
       reason.push(`blocked:${blockedTopic.name}:-${penalty.toFixed(1)}`);
@@ -145,7 +186,9 @@ export function scoreArticle(
 
   return {
     score: Math.round(score * 100) / 100,
-    baseScore: Math.round((50 + recencyScore + (profile.tags?.length ?? 0)) * 100) / 100,
+    // Base score is recency on top of the flat 50 — what the article scores
+    // before anything about this particular reader is applied.
+    baseScore: Math.round((50 + recencyScore) * 100) / 100,
     embeddingSimilarity,
     diversityFactor: 1,
     feedbackBoost:

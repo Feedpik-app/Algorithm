@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { applyDiversityRerank, applyExperimentPolicy, normalizeExperimentVariant, resolveExperiment, scoreArticle, splitByDiversityCaps } from '../src/index';
+import { applyDiversityRerank, applyExperimentPolicy, containsTerm, normalizeExperimentVariant, resolveExperiment, scoreArticle, splitByDiversityCaps } from '../src/index';
 import type { FeedbackCounts, RankedItem, RankingInput, RankingPolicy, RankingProfile } from '../src/index';
 
 const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
@@ -380,4 +380,41 @@ test('applyExperimentPolicy preserves fields it does not know about', () => {
 test('the control variant changes nothing about the policy', () => {
   const policy = makePolicy();
   assert.deepEqual(applyExperimentPolicy(policy, 'control'), policy);
+});
+
+test('interest terms match whole words, not fragments of other words', () => {
+  const profile = makeProfile({ tags: [{ name: 'ai', weight: 5 }] });
+  const policy = makePolicy();
+
+  const real = scoreArticle(makeArticle({ title: 'The AI boom continues' }), policy, profile, null, NO_FEEDBACK, NOW);
+  // Every one of these scored a full interest boost before word boundaries.
+  const said = scoreArticle(makeArticle({ title: 'He said nothing' }), policy, profile, null, NO_FEEDBACK, NOW);
+  const detail = scoreArticle(makeArticle({ title: 'A detail emerges' }), policy, profile, null, NO_FEEDBACK, NOW);
+  const chain = scoreArticle(makeArticle({ title: 'Supply chain report' }), policy, profile, null, NO_FEEDBACK, NOW);
+
+  assert.equal(real.score, 80 + 15, 'weight 5 x 3');
+  assert.equal(said.score, 80);
+  assert.equal(detail.score, 80);
+  assert.equal(chain.score, 80);
+});
+
+test('containsTerm handles punctuation, multi-word terms, and non-Latin scripts', () => {
+  assert.equal(containsTerm('the ai, explained', 'ai'), true, 'comma is a boundary');
+  assert.equal(containsTerm('"ai"', 'ai'), true, 'quotes are boundaries');
+  assert.equal(containsTerm('ai', 'ai'), true, 'whole string');
+  assert.equal(containsTerm('openai releases', 'ai'), false, 'not a suffix of another word');
+  assert.equal(containsTerm('ai-native tools', 'ai'), true, 'hyphen is a boundary');
+  assert.equal(containsTerm('artificial intelligence research', 'artificial intelligence'), true);
+  assert.equal(containsTerm('人工智能的进展', '人工智能'), true, 'CJK keeps substring semantics');
+  assert.equal(containsTerm('anything', ''), false);
+});
+
+test('base score is the article on its own, without anything about the reader', () => {
+  const many = makeProfile({ tags: Array.from({ length: 7 }, (_u, i) => ({ name: `topic-${i}`, weight: 1 })) });
+
+  const withTags = scoreArticle(makeArticle(), makePolicy(), many, null, NO_FEEDBACK, NOW);
+  const without = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, NO_FEEDBACK, NOW);
+
+  assert.equal(withTags.baseScore, without.baseScore, 'the NUMBER of interests is not a property of the article');
+  assert.equal(withTags.baseScore, 80);
 });

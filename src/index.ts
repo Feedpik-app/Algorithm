@@ -6,7 +6,7 @@
  * carries a `reason` trace explaining how it was reached.
  */
 
-export { scoreArticle } from './score';
+export { scoreArticle, containsTerm } from './score';
 export { applyDiversityRerank, splitByDiversityCaps } from './diversity';
 export { applyExperimentPolicy, normalizeExperimentVariant, resolveExperiment } from './experiments';
 export type { ResolveExperimentOptions } from './experiments';
