@@ -56,6 +56,23 @@ export function scoreArticle(
     }
   }
 
+  // Byline preference. Matched on the exact author string rather than a
+  // substring: bylines are short and collide badly ("Tom" would hit "Thomson"),
+  // and unlike a topic there is no partial-credit reading of a name.
+  const articleAuthor = article.author?.trim().toLowerCase() ?? '';
+  if (articleAuthor) {
+    for (const authorPreference of profile.authorPreferences ?? []) {
+      if (articleAuthor === authorPreference.author.trim().toLowerCase()) {
+        // Weighted above a source: picking a writer is a narrower statement
+        // than picking a publication, so it should survive being outvoted by
+        // one.
+        const boost = Math.max(Math.min(authorPreference.weight, 10), -10) * 3 * policy.weights.sourcePreference;
+        score += boost;
+        reason.push(`author:${authorPreference.author}:${boost.toFixed(1)}`);
+      }
+    }
+  }
+
   if (profile.languagePreferences?.length && article.language && !profile.languagePreferences.includes(article.language)) {
     const penalty = 10 * policy.weights.languagePreference;
     score -= penalty;
@@ -64,18 +81,34 @@ export function scoreArticle(
 
   // Learned feedback, per feed. Capped at 5 events so a long history cannot
   // lock a source permanently at the top (or bottom).
+  //
+  // Saving outranks liking here, which is the opposite of the usual social
+  // ordering. In a reader they mean different things: a like is a reaction, a
+  // save is "I intend to come back to this" — an actual claim on the reader's
+  // future attention, and the better predictor of what they want more of.
   const savedCount = feedbackCounts.savedByFeed.get(article.feedId) ?? 0;
   if (savedCount > 0) {
-    const boost = Math.min(savedCount, 5) * 6 * policy.weights.savedBoost;
+    const boost = Math.min(savedCount, 5) * 9 * policy.weights.savedBoost;
     score += boost;
     reason.push(`saved_feedback:+${boost.toFixed(1)}`);
   }
 
   const likedCount = feedbackCounts.likedByFeed.get(article.feedId) ?? 0;
   if (likedCount > 0) {
-    const boost = Math.min(likedCount, 5) * 9 * policy.weights.savedBoost;
+    const boost = Math.min(likedCount, 5) * 6 * policy.weights.savedBoost;
     score += boost;
     reason.push(`liked_feedback:+${boost.toFixed(1)}`);
+  }
+
+  // Time actually spent reading. Ranked below an explicit save and above a
+  // like: staying with an article is a costlier signal than tapping a heart,
+  // but it is inferred rather than stated, so it should not outrank the reader
+  // saying so outright.
+  const engagedCount = feedbackCounts.engagedByFeed?.get(article.feedId) ?? 0;
+  if (engagedCount > 0) {
+    const boost = Math.min(engagedCount, 5) * 7 * policy.weights.savedBoost;
+    score += boost;
+    reason.push(`dwell_feedback:+${boost.toFixed(1)}`);
   }
 
   const negativeCount = feedbackCounts.negativeByFeed.get(article.feedId) ?? 0;
@@ -106,7 +139,9 @@ export function scoreArticle(
     embeddingSimilarity,
     diversityFactor: 1,
     feedbackBoost:
-      Math.round(((savedCount + likedCount * 1.5) * policy.weights.savedBoost - negativeCount * policy.weights.negativeFeedbackPenalty) * 100) / 100,
+      Math.round(
+        ((savedCount * 1.5 + likedCount + engagedCount * 1.2) * policy.weights.savedBoost - negativeCount * policy.weights.negativeFeedbackPenalty) * 100,
+      ) / 100,
     reason,
   };
 }

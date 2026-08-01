@@ -107,7 +107,74 @@ test('feedback boosts are capped at five events per feed', () => {
   const b = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, fifty, NOW);
 
   assert.equal(a.score, b.score);
-  assert.equal(a.score, 80 + 30);
+  assert.equal(a.score, 80 + 45);
+});
+
+test('saving a feed counts for more than liking it', () => {
+  const saved: FeedbackCounts = { savedByFeed: new Map([['f1', 1]]), likedByFeed: new Map(), negativeByFeed: new Map() };
+  const liked: FeedbackCounts = { savedByFeed: new Map(), likedByFeed: new Map([['f1', 1]]), negativeByFeed: new Map() };
+
+  const bySave = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, saved, NOW);
+  const byLike = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, liked, NOW);
+
+  assert.ok(bySave.score > byLike.score, 'a save is a claim on future attention; a like is a reaction');
+});
+
+test('dwell counts as engagement, between a like and a save', () => {
+  const dwelt: FeedbackCounts = { savedByFeed: new Map(), likedByFeed: new Map(), negativeByFeed: new Map(), engagedByFeed: new Map([['f1', 1]]) };
+  const saved: FeedbackCounts = { savedByFeed: new Map([['f1', 1]]), likedByFeed: new Map(), negativeByFeed: new Map() };
+  const liked: FeedbackCounts = { savedByFeed: new Map(), likedByFeed: new Map([['f1', 1]]), negativeByFeed: new Map() };
+
+  const byDwell = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, dwelt, NOW);
+  const bySave = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, saved, NOW);
+  const byLike = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, liked, NOW);
+
+  assert.ok(byDwell.score > byLike.score);
+  assert.ok(byDwell.score < bySave.score);
+  assert.ok(byDwell.reason.some((r) => r.startsWith('dwell_feedback:')));
+});
+
+test('a caller with no dwell instrumentation is unaffected', () => {
+  const withoutField: FeedbackCounts = { savedByFeed: new Map(), likedByFeed: new Map(), negativeByFeed: new Map() };
+
+  const result = scoreArticle(makeArticle(), makePolicy(), makeProfile(), null, withoutField, NOW);
+
+  assert.equal(result.score, 80);
+  assert.ok(!result.reason.some((r) => r.startsWith('dwell_feedback:')));
+});
+
+test('author preference matches the exact byline, not a substring of it', () => {
+  const profile = makeProfile({ authorPreferences: [{ author: 'Tom', weight: 4 }] });
+
+  const exact = scoreArticle(makeArticle({ author: 'Tom' }), makePolicy(), profile, null, NO_FEEDBACK, NOW);
+  const collides = scoreArticle(makeArticle({ author: 'Tomson Reuters' }), makePolicy(), profile, null, NO_FEEDBACK, NOW);
+  const absent = scoreArticle(makeArticle({ author: null }), makePolicy(), profile, null, NO_FEEDBACK, NOW);
+
+  assert.equal(exact.score, 80 + 12, 'weight 4 x 3');
+  assert.ok(exact.reason.some((r) => r.startsWith('author:Tom:')));
+  assert.equal(collides.score, 80, 'a longer name containing it is a different person');
+  assert.equal(absent.score, 80);
+});
+
+test('author preference outweighs a source preference of the same weight', () => {
+  const byAuthor = scoreArticle(
+    makeArticle({ author: 'Ann' }),
+    makePolicy(),
+    makeProfile({ authorPreferences: [{ author: 'Ann', weight: 3 }] }),
+    null,
+    NO_FEEDBACK,
+    NOW,
+  );
+  const bySource = scoreArticle(
+    makeArticle({ author: 'Ann' }),
+    makePolicy(),
+    makeProfile({ sourcePreferences: [{ source: 'Example Feed', weight: 3 }] }),
+    null,
+    NO_FEEDBACK,
+    NOW,
+  );
+
+  assert.ok(byAuthor.score > bySource.score, 'picking a writer is a narrower statement than picking a publication');
 });
 
 test('embedding similarity below the threshold is reported but not applied', () => {

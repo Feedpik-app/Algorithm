@@ -48,6 +48,12 @@ export type RankingProfile = {
   tags: Array<{ name: string; weight: number; source?: string }>;
   blockedTopics: Array<{ name: string; weight: number; source?: string }>;
   sourcePreferences: Array<{ source: string; weight: number; reason?: string }>;
+  /**
+   * Per-byline preference, which a feed-level one cannot express: a reader
+   * following a multi-author publication usually wants two or three of its
+   * writers, not the masthead.
+   */
+  authorPreferences?: Array<{ author: string; weight: number; reason?: string }>;
   languagePreferences: string[];
 };
 
@@ -56,6 +62,16 @@ export type FeedbackCounts = {
   savedByFeed: Map<string, number>;
   likedByFeed: Map<string, number>;
   negativeByFeed: Map<string, number>;
+  /**
+   * Articles from this feed the reader actually stayed on, by whatever dwell
+   * threshold the caller considers "read rather than glanced at". Optional so
+   * a caller with no dwell instrumentation keeps working unchanged.
+   *
+   * This is the one strong signal that costs the reader nothing to produce —
+   * opening something and staying four minutes says more than a like, and far
+   * more than the binary read flag it is derived from.
+   */
+  engagedByFeed?: Map<string, number>;
 };
 
 /** The article fields scoring actually looks at. */
@@ -66,6 +82,8 @@ export type RankingInput = {
   feedUrl: string;
   title: string;
   summary: string | null;
+  /** Byline, when the feed supplies one. Matched against authorPreferences. */
+  author?: string | null;
   language: string | null;
   publishedAt: Date | null;
   createdAt: Date;
