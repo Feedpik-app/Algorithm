@@ -48,8 +48,18 @@ export function scoreArticle(
     }
   }
 
+  // A source entry is matched three ways because it is written two ways: the
+  // feedback loop stores a feed id, while anything a person or an agent types
+  // is a name or a URL fragment. Without the id comparison the learned half
+  // never matches anything at all — an id never appears inside a title or a
+  // URL — so every preference the reader earned by saving and liking was
+  // silently inert.
   for (const sourcePreference of profile.sourcePreferences ?? []) {
-    if (article.feedUrl.includes(sourcePreference.source) || article.feedTitle.toLowerCase().includes(sourcePreference.source.toLowerCase())) {
+    const key = sourcePreference.source;
+    const matches =
+      article.feedId === key || article.feedUrl.includes(key) || article.feedTitle.toLowerCase().includes(key.toLowerCase());
+
+    if (matches) {
       const boost = Math.max(Math.min(sourcePreference.weight, 10), -10) * 2 * policy.weights.sourcePreference;
       score += boost;
       reason.push(`source:${sourcePreference.source}:${boost.toFixed(1)}`);

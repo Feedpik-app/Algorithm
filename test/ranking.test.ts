@@ -143,6 +143,22 @@ test('a caller with no dwell instrumentation is unaffected', () => {
   assert.ok(!result.reason.some((r) => r.startsWith('dwell_feedback:')));
 });
 
+test('a source preference matches by feed id, title, or url', () => {
+  const article = makeArticle({ feedId: 'feed-uuid-1', feedTitle: 'Example Feed', feedUrl: 'https://example.com/feed.xml' });
+
+  // How the feedback loop stores it — this is the case that was silently inert.
+  const byId = scoreArticle(article, makePolicy(), makeProfile({ sourcePreferences: [{ source: 'feed-uuid-1', weight: 4 }] }), null, NO_FEEDBACK, NOW);
+  // How a person or an agent writes it.
+  const byTitle = scoreArticle(article, makePolicy(), makeProfile({ sourcePreferences: [{ source: 'Example' }] .map((s) => ({ ...s, weight: 4 })) }), null, NO_FEEDBACK, NOW);
+  const byUrl = scoreArticle(article, makePolicy(), makeProfile({ sourcePreferences: [{ source: 'example.com', weight: 4 }] }), null, NO_FEEDBACK, NOW);
+  const unrelated = scoreArticle(article, makePolicy(), makeProfile({ sourcePreferences: [{ source: 'other-uuid', weight: 4 }] }), null, NO_FEEDBACK, NOW);
+
+  assert.equal(byId.score, 80 + 8, 'weight 4 x 2');
+  assert.equal(byTitle.score, 80 + 8);
+  assert.equal(byUrl.score, 80 + 8);
+  assert.equal(unrelated.score, 80);
+});
+
 test('author preference matches the exact byline, not a substring of it', () => {
   const profile = makeProfile({ authorPreferences: [{ author: 'Tom', weight: 4 }] });
 
