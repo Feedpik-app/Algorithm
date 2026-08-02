@@ -124,10 +124,21 @@ export function scoreArticle(
     }
   }
 
-  if (profile.languagePreferences?.length && article.language && !profile.languagePreferences.includes(article.language)) {
-    const penalty = 10 * policy.weights.languagePreference;
-    score -= penalty;
-    reason.push(`language:${article.language}:-${penalty.toFixed(1)}`);
+  // Compared on the primary subtag, lowercased. Feeds report the same language
+  // as en-US, en-us, en-GB, zh-cn, zh-CN, zh_cn and zh-hans, so an exact string
+  // match fails for almost everything: a reader asking for "zh-CN" was
+  // penalising the Chinese articles they wanted, along with everything else,
+  // leaving items with no language at all as the only unpenalised ones.
+  if (profile.languagePreferences?.length && article.language) {
+    const primary = (tag: string) => tag.trim().toLowerCase().split(/[-_]/)[0];
+    const preferred = profile.languagePreferences.map(primary).filter(Boolean);
+    const actual = primary(article.language);
+
+    if (actual && preferred.length > 0 && !preferred.includes(actual)) {
+      const penalty = 10 * policy.weights.languagePreference;
+      score -= penalty;
+      reason.push(`language:${article.language}:-${penalty.toFixed(1)}`);
+    }
   }
 
   // Learned feedback, per feed. Capped at 5 events so a long history cannot

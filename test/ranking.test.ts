@@ -418,3 +418,32 @@ test('base score is the article on its own, without anything about the reader', 
   assert.equal(withTags.baseScore, without.baseScore, 'the NUMBER of interests is not a property of the article');
   assert.equal(withTags.baseScore, 80);
 });
+
+test('language preference matches on the subtag, not the exact tag', () => {
+  // Feeds report the same language a dozen ways; the reader types one of them.
+  const wantsChinese = makeProfile({ languagePreferences: ['zh-CN'] });
+  const policy = makePolicy();
+
+  const zhCn = scoreArticle(makeArticle({ language: 'zh-cn' }), policy, wantsChinese, null, NO_FEEDBACK, NOW);
+  const zhHans = scoreArticle(makeArticle({ language: 'zh-hans' }), policy, wantsChinese, null, NO_FEEDBACK, NOW);
+  const zhUnderscore = scoreArticle(makeArticle({ language: 'zh_CN' }), policy, wantsChinese, null, NO_FEEDBACK, NOW);
+  const english = scoreArticle(makeArticle({ language: 'en-US' }), policy, wantsChinese, null, NO_FEEDBACK, NOW);
+
+  assert.equal(zhCn.score, 80, 'zh-cn is what the reader asked for');
+  assert.equal(zhHans.score, 80);
+  assert.equal(zhUnderscore.score, 80);
+  assert.equal(english.score, 70, 'and English is the one that should be penalised');
+});
+
+test('an English reader is not penalised by regional variants', () => {
+  const wantsEnglish = makeProfile({ languagePreferences: ['en'] });
+  const policy = makePolicy();
+
+  for (const tag of ['en', 'en-US', 'en-us', 'en-GB', 'en_gb']) {
+    const result = scoreArticle(makeArticle({ language: tag }), policy, wantsEnglish, null, NO_FEEDBACK, NOW);
+    assert.equal(result.score, 80, `${tag} should count as English`);
+  }
+
+  const chinese = scoreArticle(makeArticle({ language: 'zh-CN' }), policy, wantsEnglish, null, NO_FEEDBACK, NOW);
+  assert.equal(chinese.score, 70);
+});
