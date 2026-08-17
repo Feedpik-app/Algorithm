@@ -22,8 +22,18 @@ ordering out — on your machine as on ours.
 
 ## Install
 
+Not on npm yet. Until it is, install from source — the package has no dependencies, so this is
+a clone and a build:
+
 ```bash
-npm install @feedpik/ranking
+git clone https://github.com/Feedpik-app/Algorithm.git
+cd Algorithm && npm install && npm run build
+```
+
+Or add it directly as a git dependency:
+
+```bash
+npm install github:Feedpik-app/Algorithm
 ```
 
 ## Use
@@ -116,6 +126,23 @@ The honest summary: transparency by accountability, not by cryptographic proof.
 ```bash
 npm test
 ```
+
+## Contributing, and why this repo is read-mostly
+
+**This is a one-way mirror.** The source of truth is `packages/ranking` inside Feedpik's own
+repository, replayed here with `git subtree` on every release. That is deliberate: the server
+imports the same directory it publishes, so the code you read here cannot quietly drift from the
+code ranking your feed. A separately-maintained copy would eventually diverge, and that
+divergence is exactly what open-sourcing this was meant to rule out.
+
+The cost lands on contributions. A pull request opened here is not force-pushed away, but it also
+cannot be merged in the usual sense — it has to be applied by hand upstream and will arrive back
+in the next sync. So:
+
+- **Bugs and questions** — open an issue. That is the fastest path and needs nothing from you but
+  the report.
+- **Patches** — still welcome, and still worth opening as a PR. Expect it to be credited and
+  landed upstream rather than merged here, and expect the merge commit to say so.
 
 ## License
 
