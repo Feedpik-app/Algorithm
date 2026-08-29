@@ -119,6 +119,13 @@ test('every test file is actually wired into the test script', () => {
   // files, which is deterministic and needs no shell globbing on Windows, and
   // this check is what stops the next file from being silently skipped the same
   // way.
+  //
+  // It can only cover package.json. A new test file has to be added in THREE
+  // places -- here, .github/workflows/ci.yml, and scripts/sync-algorithm.mjs --
+  // and the other two live outside this package, which is mirrored on its own to
+  // github.com/Feedpik-app/Algorithm. Reaching for them would make this test fail
+  // in the public repo, where those paths do not exist. So the list stays a
+  // comment; treat it as the signpost this assertion cannot be.
   const manifest = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')) as { scripts?: Record<string, string> };
   const script = manifest.scripts?.test ?? '';
 
