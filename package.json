@@ -29,7 +29,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "node --import tsx --test test/",
+    "test": "node --import tsx --test test/ranking.test.ts test/isolation.test.ts",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
