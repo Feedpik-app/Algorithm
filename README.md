@@ -1,47 +1,64 @@
 # @feedpik/ranking
 
-The ranking core behind [Feedpik](https://feedpik.com) — the part that decides which article
-goes above which. MIT licensed, zero dependencies, pure functions.
+The customizable article-ranking core behind [Feedpik](https://feedpik.com): preference-based
+scoring, source and author diversity controls, and inspectable scoring traces. TypeScript,
+MIT licensed, zero runtime dependencies.
 
-Feedpik's claim is that your feed ranking belongs to you: no engagement-maximizing black box,
-no hidden promotion, every score explainable. This package is that claim in code. It is not a
-reimplementation or a simplified illustration — the Feedpik server imports this exact module.
+The Feedpik server imports the source in `packages/ranking` from its application repository.
+This public repository is a one-way mirror of that directory, not a separate reimplementation.
 
 ## What's in here
 
 | Function | What it does |
 | --- | --- |
-| `scoreArticle` | Scores one article against a policy + profile, returning the score and a full reason trace |
-| `applyDiversityRerank` | Re-ranks so one author or source can't monopolize the top |
+| `scoreArticle` | Scores one article using a policy, profile, feedback counts, and optional similarity |
+| `splitByDiversityCaps` | Separates a score-sorted set into items within source/author caps and overflow |
+| `applyDiversityRerank` | Applies score decay to repeated authors and sources, then sorts by adjusted score |
 | `resolveExperiment` | Assigns a reader to a ranking experiment variant by bucket |
 | `applyExperimentPolicy` | Derives the policy a variant actually runs with |
 
-Everything is synchronous and side-effect free. No network, no storage, no clock reads you
-can't control (`scoreArticle` takes an optional `now`). Feed the same inputs in, get the same
-ordering out — on your machine as on ours.
+`containsTerm` and `normalizeExperimentVariant` are also exported as helpers.
+
+All functions are synchronous and perform no network or storage I/O. For reproducible scoring,
+pass a fixed `now` to `scoreArticle`; if omitted, it reads `Date.now()`. The same package version
+and complete inputs, including time and candidate order, produce the same results.
 
 ## Install
 
-Not on npm yet. Until it is, install from source — the package has no dependencies, so this is
-a clone and a build:
+Build from source with Node.js 20 or later. TypeScript and the test runner are development
+dependencies; the built package has no runtime dependencies.
 
 ```bash
 git clone https://github.com/Feedpik-app/Algorithm.git
-cd Algorithm && npm install && npm run build
+cd Algorithm
+npm install
+npm run build
 ```
 
-Or add it directly as a git dependency:
+To use it in another project, create a package archive after building:
 
 ```bash
-npm install github:Feedpik-app/Algorithm
+npm pack
 ```
+
+Then run `npm install /path/to/feedpik-ranking-0.1.0.tgz` in the consuming project, using the
+archive path printed by `npm pack`. A Git checkout does not contain `dist/`; a direct Git
+dependency install currently has no `prepare` script to build it automatically.
 
 ## Use
 
 ```ts
-import { applyDiversityRerank, scoreArticle } from '@feedpik/ranking';
+import {
+  applyDiversityRerank,
+  scoreArticle,
+  splitByDiversityCaps,
+  type FeedbackCounts,
+  type RankingInput,
+  type RankingPolicy,
+  type RankingProfile,
+} from '@feedpik/ranking';
 
-const policy = {
+const policy: RankingPolicy = {
   weights: {
     recency: 1,
     interestMatch: 1,
@@ -56,28 +73,61 @@ const policy = {
   experiments: { enabled: false, controlShare: 100, diversityShare: 0, embeddingShare: 0, hybridShare: 0 },
 };
 
-const profile = {
+const profile: RankingProfile = {
   tags: [{ name: 'rust', weight: 6 }],
   blockedTopics: [{ name: 'crypto', weight: 3 }],
   sourcePreferences: [],
   languagePreferences: ['en'],
 };
 
-const feedbackCounts = { savedByFeed: new Map(), likedByFeed: new Map(), negativeByFeed: new Map() };
+const feedbackCounts: FeedbackCounts = {
+  savedByFeed: new Map(),
+  likedByFeed: new Map(),
+  negativeByFeed: new Map(),
+  // Optional: per-feed counts of articles that met your reading-time threshold.
+  engagedByFeed: new Map(),
+};
+
+const articles: RankingInput[] = [{
+  id: 'article-1',
+  feedId: 'feed-1',
+  feedTitle: 'Example feed',
+  feedUrl: 'https://example.com/feed',
+  title: 'Getting started with Rust',
+  summary: null,
+  author: null,
+  language: 'en',
+  publishedAt: new Date('2026-10-19T08:00:00Z'),
+  createdAt: new Date('2026-10-19T08:00:00Z'),
+  feedCategory: null,
+  folder: null,
+}];
+
+const now = Date.parse('2026-10-19T09:00:00Z');
 
 const scored = articles.map((article) => ({
   ...article,
-  ...scoreArticle(article, policy, profile, null, feedbackCounts),
+  author: article.author ?? null,
+  ...scoreArticle(article, policy, profile, null, feedbackCounts, now),
 }));
 
-const ranked = applyDiversityRerank(scored, policy);
+const { kept, overflow } = splitByDiversityCaps(scored, policy);
+const ranked = [
+  ...applyDiversityRerank(kept, policy),
+  ...applyDiversityRerank(overflow, policy),
+];
 
 console.log(ranked[0].reason);
 // [ 'recency:24', 'interest:rust:18.0', 'diversity:1.000' ]
 ```
 
-`reason` is the audit trail: every term that moved the score, in the order it was applied.
-Feedpik shows it in the UI, and you can assert on it in your own tests.
+`reason` contains signal labels and rounded contributions for inspection and testing. It is
+returned to callers; the Feedpik reader does not currently display it on each article. Use the
+returned numeric score rather than reconstructing an exact score from these rounded labels.
+
+The example keeps items within the diversity caps ahead of overflow, without dropping overflow.
+These caps apply to the `kept` group, not to every page of the combined list. Do not re-sort the
+combined list globally if you want to preserve that grouping.
 
 ## How the score is built
 
@@ -86,40 +136,53 @@ Start at **50**, then:
 - **Recency** — `max(0, 30 - log1p(ageHours) * 8) * weights.recency`. Logarithmic, so "a few
   hours old" matters much more than "a few days old", and it never goes negative.
 - **Interest tags** — a matched topic adds `clamp(weight, -10, 10) * 3 * weights.interestMatch`.
-  Matching is a substring check over title + summary + feed category + folder.
+  Matching uses title + summary + feed category + folder. ASCII terms check word boundaries
+  using Latin letters and digits; non-ASCII terms use substring matching.
 - **Blocked topics** — subtract `max(weight, 1) * 20 * weights.blockedTopicPenalty`. Deliberately
   much heavier than the interest boost: "show me less of this" should be felt immediately.
 - **Source preferences** — `clamp(weight, -10, 10) * 2 * weights.sourcePreference`.
+- **Author preferences** — an exact, case-insensitive author match adds
+  `clamp(weight, -10, 10) * 3 * weights.sourcePreference`.
 - **Language** — an off-preference language costs `10 * weights.languagePreference`.
-- **Learned feedback**, per feed — saved `min(n, 5) * 6`, liked `min(n, 5) * 9`, negative
-  `min(n, 5) * 8`, each times its weight. Capped at 5 events so a long history can't
-  permanently pin a source to the top or bottom.
+  Regional variants are compared by primary language subtag; missing article language has
+  no penalty.
+- **Feedback counts**, per feed — saved adds `min(n, 5) * 9`, liked adds `min(n, 5) * 6`,
+  and engaged reading adds `min(n, 5) * 7`, all multiplied by `weights.savedBoost`. Negative
+  feedback subtracts `min(n, 5) * 8 * weights.negativeFeedbackPenalty`. Each count's scoring
+  contribution is capped at 5 events. The caller supplies these counts; this package does
+  not collect reading events or learn a profile itself.
 - **Embedding similarity**, when enabled and above `minSimilarity` — `similarity * 100 * embedding.weight`.
 
-Then `applyDiversityRerank` multiplies each item by
+For diversity controls, `splitByDiversityCaps` first separates items using `maxPerAuthor` and
+`maxPerSource` when diversity is enabled. A non-positive cap means no limit for that dimension.
+Overflow is returned separately for the caller to retain or handle as needed.
+
+`applyDiversityRerank` then multiplies each item by
 `max(floor, authorDecay^seenFromAuthor * sourceDecay^seenFromSource)` in descending score order,
-so a prolific source gets spread down the list rather than removed.
+and sorts by the adjusted scores. This decay alone does not enforce the caps or guarantee
+that a dominant source cannot occupy the top positions. Items without an author use their
+feed ID as the author key.
 
-There is no term for ad load, no term for "time spent", no term that rewards outrage, and no
-term the reader can't see or turn off. That is the whole scoring surface — read `src/score.ts`,
-it's about 100 lines.
+Reading time is used indirectly when the caller supplies `engagedByFeed`: it counts articles
+that met the caller's reading-time threshold, rather than adding points for every extra second.
+The core applies the supplied preference weights and feedback counts; it has no advertising
+inputs or training objective that maximizes session length. Scoring rules are in
+[`src/score.ts`](src/score.ts), and diversity rules are in [`src/diversity.ts`](src/diversity.ts).
 
-## What open source here does and doesn't prove
+## Scope and reproducibility
 
-**It doesn't prove the Feedpik server runs this code.** You can't verify someone else's
-deployed binary; nobody can. Publishing the ranking core is not a mathematical proof.
+This package exposes the scoring, diversity, and experiment rules. It does not include feed
+fetching, candidate selection and filtering, embedding generation or similarity calculation,
+feedback aggregation, profile learning, or the application's blending of subscriptions and
+discovery items. Those surrounding steps also affect what appears in a Feedpik feed.
 
-What it does do:
+You can reproduce this core's results locally with the same package version, ordered candidate
+articles, effective policy, profile, feedback counts, similarities, and fixed `now`. If using
+experiments, supply the same experiment options and apply the resulting variant's policy.
+Exporting only a policy and profile is not enough to reproduce a live Feedpik feed.
 
-- Makes the claim **checkable**. "We don't optimize for engagement" is now a statement about
-  ~250 readable lines, not a marketing sentence. Anyone can read it and say whether it's true
-  of this code.
-- Makes divergence **expensive**. If the deployed ranking ever stopped matching what's published
-  here, that's a discoverable, reputationally costly lie rather than an invisible product decision.
-- Makes the ranking **portable**. Export your Feedpik policy and profile, run this package
-  locally, and reproduce your own ordering without us.
-
-The honest summary: transparency by accountability, not by cryptographic proof.
+The public source makes these rules inspectable and reusable. It does not independently
+attest to which version is deployed on Feedpik's servers.
 
 ## Testing
 
@@ -129,20 +192,16 @@ npm test
 
 ## Contributing, and why this repo is read-mostly
 
-**This is a one-way mirror.** The source of truth is `packages/ranking` inside Feedpik's own
-repository, replayed here with `git subtree` on every release. That is deliberate: the server
-imports the same directory it publishes, so the code you read here cannot quietly drift from the
-code ranking your feed. A separately-maintained copy would eventually diverge, and that
-divergence is exactly what open-sourcing this was meant to rule out.
+**This is a one-way mirror.** The source of truth is `packages/ranking` inside Feedpik's
+application repository. Updates are published from its main branch using `git subtree`.
+The server imports that directory's source, so fixes are made upstream and then synced here.
 
-The cost lands on contributions. A pull request opened here is not force-pushed away, but it also
-cannot be merged in the usual sense — it has to be applied by hand upstream and will arrive back
-in the next sync. So:
+Patches opened here are applied upstream before being synced back to this repository:
 
 - **Bugs and questions** — open an issue. That is the fastest path and needs nothing from you but
   the report.
 - **Patches** — still welcome, and still worth opening as a PR. Expect it to be credited and
-  landed upstream rather than merged here, and expect the merge commit to say so.
+  applied upstream, with a reference to the PR when it is synced back here.
 
 ## License
 
